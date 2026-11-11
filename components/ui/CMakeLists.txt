@@ -5,7 +5,6 @@ set (REQ
 	ioexp
 	oled
 	esp_event
-	button
 	output
 	qrcodegen
 	nvs_flash
@@ -31,6 +30,7 @@ set(SOURCES
 	HapResetScreen.cpp
 	InfoScreen.cpp
 	MoistCalScreen.cpp
+	SchedEnableScreen.cpp
 )
 
 idf_component_register(

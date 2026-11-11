@@ -11,7 +11,6 @@ set (req
 	wifi_provisioning
 	#app_wifi
 	app_hap_setup_payload
-	button
 	ui
 	output
 	input
@@ -35,6 +34,8 @@ set (srcs
 	OtaServer.cpp
 	ControlServer.cpp
 	WebBase.cpp
+	EventLog.cpp
+	MoistureTrend.cpp
 )
 
 idf_component_register(

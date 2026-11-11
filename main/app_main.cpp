@@ -34,6 +34,7 @@
 #include <esp_timer.h>
 #include <esp_event.h>
 #include <esp_log.h>
+#include <esp_app_desc.h>
 #include <nvs_flash.h>
 #include <nvs.h>
 
@@ -44,8 +45,6 @@
 #include <hap_apple_chars.h>
 
 #include <hap_fw_upgrade.h>
-#include <iot_button.h>
-
 #include <esp_wifi.h>
 #include <app_hap_setup_payload.h>
 #include <app_wifi_handler.h>
@@ -57,6 +56,8 @@ extern const char* timezone_posix(int idx); // defined in TimezoneScreen.cpp
 #include "OtaServer.h"
 #include "ControlServer.h"
 #include "WebBase.h"
+#include "EventLog.h"
+#include "MoistureTrend.h"
 // WebBase owns the httpd instance; OtaServer and ControlServer register onto it
 #include <MoistInput.h>
 #include <UI.h>
@@ -71,6 +72,8 @@ char server_cert[] = {};
 
 static std::unique_ptr<ValveChannel> s_valves[2];
 static Scheduler                     s_sched;
+static EventLog                      s_event_log;
+static MoistureTrend                 s_mtrend;
 static WebBase                       s_web_base;
 static OtaServer                     s_ota_server;
 static ControlServer                 s_ctrl_server;
@@ -83,17 +86,27 @@ static std::shared_ptr<MCP23017>   ioexp_p;
 static MenuCtx menu_ctx;
 static int32_t s_tz_idx = 0;
 
-static const char* TAG = "HAP Heatpump";
+static const char* TAG = "HAP Sprinkler";
 
-#define HEATPUMP_TASK_PRIORITY  1
-#define HEATPUMP_TASK_STACKSIZE 4 * 1024
-#define HEATPUMP_TASK_NAME      "hap_heatpump"
+#define SPRINKLER_TASK_PRIORITY  1
+#define SPRINKLER_TASK_STACKSIZE 4 * 1024
+#define SPRINKLER_TASK_NAME      "hap_sprinkler"
 
 /* The button "Boot" will be used as the Reset button for the example */
 #define RESET_GPIO GPIO_NUM_0
 
 #define IO_RES_PIN 25
 #define IO_INT_PIN 26
+
+static int moisture_hap_read_cb(hap_char_t *hc, hap_status_t *status, void *serv_priv, void *read_priv)
+{
+    MoistInput *moist = static_cast<MoistInput *>(serv_priv);
+    hap_val_t val;
+    val.f = moist ? (float)moist->getMoisture() : 0.0f;
+    hap_char_update_val(hc, &val);
+    *status = HAP_STATUS_SUCCESS;
+    return HAP_SUCCESS;
+}
 
 // Placeholder: button-triggered network/factory reset not yet implemented
 static void reset_key_init(uint32_t key_gpio_pin)
@@ -105,7 +118,7 @@ static void reset_key_init(uint32_t key_gpio_pin)
  * In a real accessory, something like LED blink should be implemented
  * got visual identification
  */
-static int heatpump_identify(hap_acc_t* ha)
+static int sprinkler_identify(hap_acc_t* ha)
 {
 	ESP_LOGI(TAG, "Accessory identified");
 	return HAP_SUCCESS;
@@ -115,7 +128,7 @@ static int heatpump_identify(hap_acc_t* ha)
  * An optional HomeKit Event handler which can be used to track HomeKit
  * specific events.
  */
-static void heatpump_hap_event_handler(void* arg, esp_event_base_t event_base, int32_t event, void* data)
+static void sprinkler_hap_event_handler(void* arg, esp_event_base_t event_base, int32_t event, void* data)
 {
 	switch (event)
 	{
@@ -181,8 +194,8 @@ static bool ioexp_init(i2c_master_bus_handle_t i2c_port)
 	return true;
 }
 
-/*The main thread for handling the Heatpump Accessory */
-static void heatpump_thread_entry(void* p)
+/*The main thread for handling the Fan Accessory */
+static void sprinkler_thread_entry(void* p)
 {
 	esp_err_t ret = ESP_OK;
 
@@ -196,6 +209,15 @@ static void heatpump_thread_entry(void* p)
 	{
 		ESP_LOGE(TAG, "nvm init fail %d", ret);
 		return;
+	}
+
+	s_event_log.load();
+	s_mtrend.load();
+	{
+		esp_reset_reason_t reason = esp_reset_reason();
+		bool is_crash = (reason == ESP_RST_PANIC   || reason == ESP_RST_WDT ||
+		                 reason == ESP_RST_TASK_WDT || reason == ESP_RST_INT_WDT);
+		s_event_log.add(0xFF, is_crash ? LogEvt::CRASH : LogEvt::BOOT, (uint16_t)reason);
 	}
 
 	// Create valve instances early so menu_ctx.out_ch[] is valid before UI creation
@@ -275,9 +297,34 @@ static void heatpump_thread_entry(void* p)
 		disp_p->flipScreenVertically();
 		disp_p->setLogBuffer(5, 30);
 		ui_p = std::make_unique<UI>(*disp_p, ioexp_p, menu_ctx);
-		moisture_p = std::make_unique<MoistInput>(MOISTURE_ADC_UNIT, MOISTURE_ADC_CHANNEL);
-		moisture_p->load();
 	}
+
+#if MOISTURE_USE_STEMMA
+	// Separate bus for the soil sensor so display/IO expander traffic stays off its lines
+	i2c_master_bus_config_t moist_bus_config = {.i2c_port = -1,
+	                                            .sda_io_num = MOIST_I2C_SDA_PIN,
+	                                            .scl_io_num = MOIST_I2C_SCL_PIN,
+	                                            .clk_source = I2C_CLK_SRC_DEFAULT,
+	                                            .glitch_ignore_cnt = 7,
+	                                            .intr_priority = 0,
+	                                            .trans_queue_depth = 0,
+	                                            .flags = {.enable_internal_pullup = 1, .allow_pd = 0}};
+	i2c_master_bus_handle_t moist_bus_handle = nullptr;
+	ret = i2c_new_master_bus(&moist_bus_config, &moist_bus_handle);
+	if (ret == ESP_OK)
+	{
+		ESP_LOGI(TAG, "moisture i2c bus init ok");
+		moisture_p = std::make_unique<MoistInput>(moist_bus_handle, MOISTURE_STEMMA_ADDR);
+	}
+	else
+	{
+		ESP_LOGE(TAG, "moisture i2c bus init failed %d", ret);
+	}
+#else
+	moisture_p = std::make_unique<MoistInput>(MOISTURE_ADC_UNIT, MOISTURE_ADC_CHANNEL);
+#endif
+	if (moisture_p)
+		moisture_p->load();
 
 	hap_acc_t* accessory;
 
@@ -296,15 +343,15 @@ static void heatpump_thread_entry(void* p)
 	 * the mandatory services internally
 	 */
 	hap_acc_cfg_t cfg = {
-	    .name = (char*)"Heat Pump",
+	    .name = (char*)"Sprinkler",
 	    .model = (char*)"S1",
 	    .manufacturer = (char*)"Gormack",
 	    .serial_num = (char*)"001122334455",
-	    .fw_rev = (char*)"1.0.0",
+	    .fw_rev = (char*)esp_app_get_description()->version,
 	    .hw_rev = NULL,
 	    .pv = (char*)"1.0.0",
 	    .cid = HAP_CID_SPRINKLER,
-	    .identify_routine = heatpump_identify,
+	    .identify_routine = sprinkler_identify,
 	};
 	/* Create accessory object */
 	accessory = hap_acc_create(&cfg);
@@ -319,12 +366,22 @@ static void heatpump_thread_entry(void* p)
 	/* Wire moisture getter, threshold, and scheduler into valve channels, then create HAP services */
 	s_valves[0]->setMoistureGetter([&]() -> float { return moisture_p ? (float)moisture_p->getMoisture() : 0.0f; });
 	s_valves[0]->setMoistureThreshold([&]() -> uint8_t { return moisture_p ? moisture_p->getThreshold() : 50; });
+	s_valves[0]->setEventLog(s_event_log);
 	s_valves[0]->registerWithScheduler(s_sched);
 	hap_acc_add_serv(accessory, s_valves[0]->createService());
 
+	s_valves[1]->setMoistureGetter([&]() -> float { return moisture_p ? (float)moisture_p->getMoisture() : 0.0f; });
 	s_valves[1]->setMoistureThreshold([&]() -> uint8_t { return moisture_p ? moisture_p->getThreshold() : 50; });
+	s_valves[1]->setEventLog(s_event_log);
 	s_valves[1]->registerWithScheduler(s_sched);
 	hap_acc_add_serv(accessory, s_valves[1]->createService());
+
+	/* Soil moisture as a single humidity sensor service */
+	hap_serv_t *moist_serv = hap_serv_humidity_sensor_create(0.0f);
+	hap_serv_add_char(moist_serv, hap_char_name_create((char *)"Soil Moisture"));
+	hap_serv_set_priv(moist_serv, moisture_p.get());
+	hap_serv_set_read_cb(moist_serv, moisture_hap_read_cb);
+	hap_acc_add_serv(accessory, moist_serv);
 
 	/* Create the Firmware Upgrade HomeKit Custom Service.
 	 * Please refer the FW Upgrade documentation under components/homekit/extras/include/hap_fw_upgrade.h
@@ -406,7 +463,16 @@ static void heatpump_thread_entry(void* p)
 	};
 	s_ctrl_server.valve_run  = [](int ch, uint32_t dur_s) { if (s_valves[ch]) s_valves[ch]->manualRun(dur_s); };
 	s_ctrl_server.valve_stop = [](int ch)                 { if (s_valves[ch]) s_valves[ch]->manualStop(); };
-	s_ctrl_server.moisture   = [&]() -> uint8_t { return moisture_p ? moisture_p->getMoisture() : 0; };
+	s_ctrl_server.moisture     = [&]() -> uint8_t { return moisture_p ? moisture_p->getMoisture() : 0; };
+	s_ctrl_server.moisture_raw = [&]() -> int     { return moisture_p ? moisture_p->getLatestRaw() : -1; };
+	s_ctrl_server.soil_temp    = [&](float *t) -> bool { return moisture_p && moisture_p->readTemperature(t); };
+	s_ctrl_server.moisture_cal_get = [&]() -> ControlServer::MoistureCal
+	{
+		if (!moisture_p) return {0, 4095, 50, false};
+		return {moisture_p->getRawDry(), moisture_p->getRawWet(), moisture_p->getThreshold(), moisture_p->isCalValid()};
+	};
+	s_ctrl_server.moisture_cal_set = [&](int dry, int wet) { if (moisture_p) moisture_p->setCal(dry, wet); };
+	s_ctrl_server.moisture_thr_set = [&](uint8_t thr)      { if (moisture_p) moisture_p->setThreshold(thr); };
 	s_ctrl_server.sched_get  = [](int ch) -> const time_evt_t *
 	{
 		return s_valves[ch] ? s_valves[ch]->getEvents() : nullptr;
@@ -418,6 +484,21 @@ static void heatpump_thread_entry(void* p)
 			s_valves[ch]->setEvent(i, evts[i]);
 		s_valves[ch]->save(); // scheduler already holds pointers into m_evt, no re-register needed
 	};
+	s_ctrl_server.sched_enabled_get = [](int ch) -> bool
+	{
+		return s_valves[ch] ? s_valves[ch]->isSchedEnabled() : true;
+	};
+	s_ctrl_server.sched_enabled_set = [](int ch, bool enabled)
+	{
+		if (!s_valves[ch]) return;
+		s_valves[ch]->setSchedEnabled(enabled);
+		s_valves[ch]->save();
+	};
+	s_ctrl_server.log_get   = [](char *buf, int len) { return s_event_log.toJson(buf, len); };
+	s_ctrl_server.log_clear = []() { s_event_log.clear(); };
+	s_ctrl_server.trend_get   = [](char *buf, int len) { return s_mtrend.toJson(buf, len); };
+	s_ctrl_server.trend_clear = []() { s_mtrend.clear(); };
+	s_ota_server.on_ota_complete = [](uint16_t ver) { s_event_log.add(0xFF, LogEvt::OTA_COMPLETE, ver); };
 	s_ctrl_server.start(s_web_base.getHandle());
 
 	/* Wire wifi callbacks into menu context for WifiProvScreen */
@@ -456,7 +537,8 @@ static void heatpump_thread_entry(void* p)
 		return (int)idx;
 	};
 	menu_ctx.moisture.getter     = [&]() -> uint8_t { return moisture_p ? moisture_p->getMoisture() : 0; };
-	menu_ctx.moisture.raw_getter = [&]() -> int      { return moisture_p ? moisture_p->getAvgRaw()    : -1; };
+	menu_ctx.moisture.raw_getter = [&]() -> int      { return moisture_p ? moisture_p->getLatestRaw() : -1; };
+	menu_ctx.moisture.temp_getter = [&](float *t) -> bool { return moisture_p && moisture_p->readTemperature(t); };
 	menu_ctx.moisture.cal_setter = [&](int dry, int wet) { if (moisture_p) moisture_p->setCal(dry, wet); };
 	menu_ctx.moisture.thr_getter = [&]() -> uint8_t  { return moisture_p ? moisture_p->getThreshold() : 50; };
 	menu_ctx.moisture.thr_setter = [&](uint8_t val)  { if (moisture_p) moisture_p->setThreshold(val); };
@@ -493,7 +575,11 @@ static void heatpump_thread_entry(void* p)
 	/* Register an event handler for HomeKit specific events.
 	 * All event handlers should be registered only after app_wifi_init()
 	 */
-	esp_event_handler_register(HAP_EVENT, ESP_EVENT_ANY_ID, &heatpump_hap_event_handler, NULL);
+	esp_event_handler_register(HAP_EVENT, ESP_EVENT_ANY_ID, &sprinkler_hap_event_handler, NULL);
+
+	/* Start moisture trend logging (hourly; reads the filtered values from MoistInput) */
+	s_mtrend.start([&]() -> int { return moisture_p ? moisture_p->getAvgRaw() : -1; },
+	               [&](float *t) -> bool { return moisture_p && moisture_p->readTemperature(t); });
 
 	/* Start the schedule checker */
 	s_sched.start();
@@ -506,6 +592,6 @@ static void heatpump_thread_entry(void* p)
 
 extern "C" void app_main()
 {
-	xTaskCreate(heatpump_thread_entry, HEATPUMP_TASK_NAME, HEATPUMP_TASK_STACKSIZE, NULL, HEATPUMP_TASK_PRIORITY,
+	xTaskCreate(sprinkler_thread_entry, SPRINKLER_TASK_NAME, SPRINKLER_TASK_STACKSIZE, NULL, SPRINKLER_TASK_PRIORITY,
 	            NULL);
 }

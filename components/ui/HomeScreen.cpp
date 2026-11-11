@@ -43,6 +43,8 @@ void HomeScreen::update()
 		m_display.drawBitmap(40, 44, moisture_icon16x16, 16, 16);
 		m_display.drawProgressBar(58, 48, 30, 6, moisture);
 
+		show_soil_temp();
+
 		update_clock();
 		show_wifi();
 		show_channel();
@@ -107,6 +109,21 @@ void HomeScreen::show_wifi()
 	}
 }
 
+void HomeScreen::show_soil_temp()
+{
+	float temp_c = 0;
+	if (!m_menu_ctx.moisture.temp_getter || !m_menu_ctx.moisture.temp_getter(&temp_c))
+		return;
+
+	// Small, right-aligned in the bottom-right corner
+	char buf[12];
+	snprintf(buf, sizeof(buf), "%d°C", (int)(temp_c + (temp_c >= 0 ? 0.5f : -0.5f)));
+	m_display.setFont(ArialMT_Plain_10);
+	m_display.setTextAlignment(TEXT_ALIGN_RIGHT);
+	m_display.drawString(127, 51, buf);
+	m_display.setTextAlignment(TEXT_ALIGN_LEFT);
+}
+
 void HomeScreen::show_channel()
 {
 	bool     active    = m_menu_ctx.valves.active    ? m_menu_ctx.valves.active(m_channel)    : false;
@@ -121,9 +138,12 @@ void HomeScreen::show_channel()
 	// On / Off
 	m_display.drawString(37, 24, active ? "On" : "Off");
 
-	// Clock icon + remaining time MM:SS
-	m_display.drawBitmap(65, 24, clock_icon16x16, 16, 16);
-	char buf[12];
-	snprintf(buf, sizeof(buf), "%02lu:%02lu", remaining / 60, remaining % 60);
-	m_display.drawString(83, 24, buf);
+	// Clock icon + remaining time MM:SS (only when active)
+	if (active)
+	{
+		m_display.drawBitmap(65, 24, clock_icon16x16, 16, 16);
+		char buf[12];
+		snprintf(buf, sizeof(buf), "%02lu:%02lu", remaining / 60, remaining % 60);
+		m_display.drawString(83, 24, buf);
+	}
 }
