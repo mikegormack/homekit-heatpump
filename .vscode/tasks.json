@@ -9,7 +9,8 @@
 				"command": "${config:idf.pythonBinPathWin} ${config:idf.espIdfPathWin}\\tools\\idf.py build",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},
@@ -68,7 +69,8 @@
 				"command": "${config:idf.pythonBinPathWin} ${config:idf.espIdfPathWin}\\tools\\idf.py fullclean",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},
@@ -103,7 +105,8 @@
 				"command": "${config:idf.pythonBinPathWin} ${config:idf.espIdfPathWin}\\tools\\idf.py erase_flash -p ${config:idf.portWin} -b ${config:idf.flashBaudRate}",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},
@@ -138,7 +141,8 @@
 				"command": "${config:idf.pythonBinPathWin} ${config:idf.espIdfPathWin}\\tools\\idf.py flash -p ${config:idf.portWin} -b ${config:idf.flashBaudRate}",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},
@@ -173,7 +177,8 @@
 				"command": "${config:idf.pythonBinPathWin} ${config:idf.espIdfPathWin}\\tools\\idf.py -p ${config:idf.portWin} monitor",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},
@@ -215,7 +220,8 @@
 				"command": "openocd.exe -s ${command:espIdf.getOpenOcdScriptValue} ${command:espIdf.getOpenOcdConfigs}",
 				"options": {
 					"env": {
-						"PATH": "${env:PATH};${config:idf.customExtraPaths}"
+						"PATH": "${env:PATH};${config:idf.customExtraPaths}",
+						"ESP_ROM_ELF_DIR": "D:/working/esp32/tools/tools/esp-rom-elfs/20241011/"
 					}
 				}
 			},

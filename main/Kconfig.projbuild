@@ -1,27 +1,65 @@
-menu "Example Configuration"
+menu "IR Heat Pump"
 
-    config EXAMPLE_USE_HARDCODED_SETUP_CODE
-        bool "Use hard-coded setup code"
-        default y
+    choice HEATPUMP_DEFAULT_BRAND
+        prompt "Default heat pump brand"
+        default HEATPUMP_DEFAULT_TOSHIBA
         help
-            HomeKit does not recommend having the setup code programmed in the accessory as is.
-            Instead, it expects setup info (salt-verifier pair) generated for the given setup code.
-            Use this option only for testing purposes. For production, the setup info should be
-            used.
+            IR protocol used until a brand is chosen on the web page (the web setting is saved and wins).
+
+        config HEATPUMP_DEFAULT_TOSHIBA
+            bool "Toshiba"
+        config HEATPUMP_DEFAULT_DAIKIN
+            bool "Daikin (ARC remotes)"
+    endchoice
+
+    choice HEATPUMP_DEFAULT_LINK
+        prompt "Default connection to the heat pump"
+        default HEATPUMP_DEFAULT_IR
+        help
+            How the controller talks to the unit until a connection is chosen on the web page (the web setting
+            is saved and wins). S21 is the Daikin indoor unit's wired port; the IR brand setting is ignored then.
+
+        config HEATPUMP_DEFAULT_IR
+            bool "Infrared"
+        config HEATPUMP_DEFAULT_S21
+            bool "Daikin S21 wired port"
+    endchoice
+
+
+    choice HEATPUMP_SETUP_CODE_SOURCE
+        prompt "HomeKit setup code"
+        default HEATPUMP_SETUP_CODE_RANDOM
+        help
+            Where the HomeKit setup code and setup ID come from. The pairing QR and code are printed on the
+            console and shown on the web page (and OLED) while the accessory is not paired.
+
+        config HEATPUMP_SETUP_CODE_RANDOM
+            bool "Made up by each device on first boot"
+            help
+                A random code and setup ID, kept in NVS (namespace "hksetup") until a factory reset, so each
+                controller has its own and two unpaired ones can't be mixed up.
+        config HEATPUMP_SETUP_CODE_FIXED
+            bool "Fixed code below (testing)"
+        config HEATPUMP_SETUP_CODE_FACTORY
+            bool "Setup info from the factory_nvs partition"
+            help
+                Salt and verifier written with the HomeKit SDK's factory NVS tool. The firmware doesn't know the
+                code itself, so no QR or code is shown.
+    endchoice
 
     config EXAMPLE_SETUP_CODE
         string "HomeKit Setup Code"
         default "111-22-333"
-        depends on EXAMPLE_USE_HARDCODED_SETUP_CODE
+        depends on HEATPUMP_SETUP_CODE_FIXED
         help
-            Setup code to be used for HomeKot pairing, if hard-coded setup code is enabled.
+            Setup code to be used for HomeKit pairing, if the fixed code is chosen.
 
     config EXAMPLE_SETUP_ID
         string "HomeKit Setup Id"
         default "ES32"
-        depends on EXAMPLE_USE_HARDCODED_SETUP_CODE
+        depends on HEATPUMP_SETUP_CODE_FIXED
         help
-            Setup id to be used for HomeKot pairing, if hard-coded setup code is enabled.
+            Setup id to be used for HomeKit pairing, if the fixed code is chosen.
 
 
     config NTP_SERVER

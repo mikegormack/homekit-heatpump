@@ -16,7 +16,9 @@
 
 #include <ctime>
 #include <memory>
+#include <string>
 
+#include <stdio.h>
 #include <string.h>
 
 #include <freertos/FreeRTOS.h>
@@ -25,6 +27,7 @@
 #include <esp_wifi.h>
 #include <esp_event.h>
 #include <esp_log.h>
+#include <esp_mac.h>
 #include <esp_idf_version.h>
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 1, 0)
@@ -60,6 +63,7 @@ static bool               s_prov_failed = false;
 static esp_netif_t*       s_wifi_netif = nullptr;
 static wifi_config_t      s_saved_wifi_cfg = {};
 static bool               s_has_saved_cfg = false;
+static bool               s_provisioned = false;
 
 #ifdef CONFIG_APP_WIFI_USE_UNIFIED_PROVISIONING
 #define PROV_QR_VERSION "v1"
@@ -93,6 +97,33 @@ static void ntp_start(void)
 	esp_sntp_set_time_sync_notification_cb(ntp_sync_cb);
 	esp_sntp_init();
 	ESP_LOGI(TAG, "NTP started: server=%s tz=%s", CONFIG_NTP_SERVER, CONFIG_NTP_TIMEZONE);
+}
+
+// Print a QR code to the serial console. Light modules are drawn as blocks (for a dark
+// terminal), two module rows per text line using half-block characters.
+static void print_qr_console(const uint8_t* qr)
+{
+	const int size   = qrcodegen_getSize(qr);
+	const int border = 2;
+	auto light = [&](int x, int y) {
+		return x < 0 || y < 0 || x >= size || y >= size || !qrcodegen_getModule(qr, x, y);
+	};
+
+	std::string line;
+	line.reserve((size + 2 * border) * 3 + 2);
+	printf("\n");
+	for (int y = -border; y < size + border; y += 2)
+	{
+		line.clear();
+		for (int x = -border; x < size + border; x++)
+		{
+			bool top = light(x, y);
+			bool bot = light(x, y + 1);
+			line += top && bot ? "█" : top ? "▀" : bot ? "▄" : " ";
+		}
+		printf("%s\n", line.c_str());
+	}
+	printf("\n");
 }
 
 static std::unique_ptr<uint8_t[]> gen_qr_code(const char* name, const char* pop, const char* transport)
@@ -132,7 +163,10 @@ static std::unique_ptr<uint8_t[]> gen_qr_code(const char* name, const char* pop,
 		return nullptr;
 	}
 
-	// Generate QR code
+	print_qr_console(qrcode.get());
+	printf("If the QR code is not readable, open this URL in a browser:\n"
+	       "https://espressif.github.io/esp-jumpstart/qrcode.html?data=%s\n\n",
+	       payload);
 	return qrcode;
 }
 
@@ -206,10 +240,7 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
 			case WIFI_PROV_CRED_RECV:
 			{
 				wifi_sta_config_t* wifi_sta_cfg = (wifi_sta_config_t*)event_data;
-				ESP_LOGI(TAG,
-				         "Received Wi-Fi credentials"
-				         "\n\tSSID     : %s\n\tPassword : %s",
-				         (const char*)wifi_sta_cfg->ssid, (const char*)wifi_sta_cfg->password);
+				ESP_LOGI(TAG, "Received Wi-Fi credentials for SSID: %s", (const char*)wifi_sta_cfg->ssid);
 				break;
 			}
 			case WIFI_PROV_CRED_FAIL:
@@ -224,6 +255,8 @@ static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_
 			}
 			case WIFI_PROV_CRED_SUCCESS:
 				ESP_LOGI(TAG, "Provisioning successful");
+				s_provisioned   = true;
+				s_has_saved_cfg = false; // keep the new credentials, don't restore the old ones
 				break;
 			case WIFI_PROV_END:
 			{
@@ -287,6 +320,19 @@ bool app_wifi_handler_init(void)
 
 	s_wifi_netif = esp_netif_create_default_wifi_sta();
 
+	// Name shown by the router (DHCP hostname) instead of lwIP's default "espressif": ir-heatpump-<last 3 MAC bytes>
+	uint8_t mac[6] = {};
+	if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK)
+	{
+		char hostname[32];
+		snprintf(hostname, sizeof(hostname), "ir-heatpump-%02x%02x%02x", mac[3], mac[4], mac[5]);
+		err = esp_netif_set_hostname(s_wifi_netif, hostname);
+		if (err != ESP_OK)
+			ESP_LOGW(TAG, "Failed to set hostname: %s", esp_err_to_name(err));
+		else
+			ESP_LOGI(TAG, "Hostname %s", hostname);
+	}
+
 	// Register our event handler for Wi-Fi, IP and Provisioning related events
 	err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, s_wifi_netif);
 	if (err != ESP_OK)
@@ -332,6 +378,7 @@ bool app_wifi_handler_init(void)
 	// If already provisioned, skip the manager and connect directly
 	bool provisioned = false;
 	wifi_prov_mgr_is_provisioned(&provisioned);
+	s_provisioned = provisioned;
 	if (provisioned)
 	{
 		ESP_LOGI(TAG, "Already provisioned — starting Wi-Fi STA");
@@ -457,6 +504,11 @@ bool wifi_handler_is_connected(void)
 	if (wifi_event_group == NULL)
 		return false;
 	return (xEventGroupGetBits(wifi_event_group) & WIFI_CONNECTED_EVENT) != 0;
+}
+
+bool wifi_handler_is_provisioned(void)
+{
+	return s_provisioned;
 }
 
 bool wifi_handler_prov_failed(void)

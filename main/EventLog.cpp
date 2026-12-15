@@ -9,7 +9,7 @@
 #include <nvs.h>
 
 static const char *TAG      = "EventLog";
-static const char *NVS_NS   = "evtlog";
+static const char *NVS_NS   = "hplog";
 static const char *NVS_KEY  = "data";
 
 EventLog::EventLog()

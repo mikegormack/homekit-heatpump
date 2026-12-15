@@ -4,19 +4,21 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+// `ch` holds the source (HeatPump::Source): 0 system, 1 HomeKit, 2 web, 3 remote (IR), 4 unit (S21),
+// 0xFF device events
 enum class LogEvt : uint8_t {
-    MANUAL_START   = 0x01,  // value = duration_s
-    MANUAL_STOP    = 0x02,
-    SCHED_START    = 0x03,  // value = duration_s
-    SCHED_SKIP_DUR = 0x04,
-    SCHED_SKIP_MOI = 0x05,  // value = moisture %
-    HAP_START      = 0x06,  // value = duration_s
-    HAP_STOP       = 0x07,
-    RUN_COMPLETE   = 0x08,
-    SCHED_DISABLED = 0x09,
-    BOOT           = 0x0A,  // ch = 0xFF (system); value = esp_reset_reason_t
-    CRASH          = 0x0B,  // ch = 0xFF (system); value = esp_reset_reason_t
-    OTA_COMPLETE   = 0x0C,  // ch = 0xFF (system)
+    CMD_SEND       = 0x01,  // state sent to the unit (IR or S21); value = acStatePack()
+    STATE_SYNC     = 0x02,  // state picked up from the remote or the unit; value = acStatePack()
+    BRAND_CHANGE   = 0x03,  // value = AcBrand
+    WIFI_RESET     = 0x04,
+    FACTORY_RESET  = 0x05,
+    PAIRING_RESET  = 0x06,
+    LINK_LOST      = 0x07,  // S21: the unit stopped replying (or never did since boot)
+    LINK_OK        = 0x08,  // S21: the unit is replying again
+    LINK_CHANGE    = 0x09,  // connection setting changed; value = HeatPump::Link
+    BOOT           = 0x0A,  // value = esp_reset_reason_t
+    CRASH          = 0x0B,  // value = esp_reset_reason_t
+    OTA_COMPLETE   = 0x0C,  // value = major*10000 + minor*100 + patch
 };
 
 class EventLog
@@ -27,7 +29,7 @@ public:
     struct Entry {
         uint32_t ts;    // unix timestamp
         uint8_t  type;  // LogEvt cast
-        uint8_t  ch;    // channel index (0-based)
+        uint8_t  ch;    // source, see LogEvt
         uint16_t value;
     };
     static_assert(sizeof(Entry) == 8, "Entry must be 8 bytes");
@@ -43,10 +45,9 @@ public:
 
 private:
     struct Store {
-        uint8_t head;
-        uint8_t count;
-        uint8_t _pad[2];
-        Entry   entries[MAX_ENTRIES];
+        uint16_t head;
+        uint16_t count;
+        Entry    entries[MAX_ENTRIES];
     };
 
     Store             m_store;

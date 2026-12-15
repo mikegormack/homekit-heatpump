@@ -60,5 +60,5 @@ direct_dependencies:
 - espressif/mdns
 - idf
 manifest_hash: 5cc7417b7db961e6cac7b8dbe5bb13617dbba3bf2e783823b7935fdc8fc75041
-target: esp32
+target: esp32s3
 version: 2.0.0

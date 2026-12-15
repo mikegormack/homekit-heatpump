@@ -25,6 +25,7 @@ static const char *INDEX_HTML = R"html(<!DOCTYPE html>
   </style>
 </head>
 <body>
+  <p><a href="/control">&larr; IR Heat Pump</a></p>
   <h1>Firmware Update</h1>
   <div id="version" style="margin-bottom:12px;color:#555;font-size:0.9em;"></div>
   <input type="file" id="file" accept=".bin">
