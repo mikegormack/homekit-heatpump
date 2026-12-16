@@ -77,6 +77,7 @@ SLOT_TOP = 21.0
 # USB-C opening: big enough for most plug overmolds
 USB_W, USB_H, USB_R = 12.6, 7.2, 2.0
 EN_HOLE_D = 4.2
+EN_HOLE_RAISE = 0.5        # hole centre above the EN plunger centre
 
 # Setup button: a flexing tongue in the lid with a post down to the switch
 TONGUE = dict(x0=125.0, x1=141.0, k0=104.6, k1=112.6)   # anchored at x1
@@ -143,7 +144,7 @@ def make_base():
                USB["z"] - USB_H / 2, USB["z"] + USB_H / 2)
     usb = fillet(usb.edges().filter_by(Axis.Y), USB_R)
     base -= usb
-    base -= Pos(EN_BTN["x"], -(IN_K0 - WALL / 2), EN_BTN["z"]) * Rot(90, 0, 0) * Cylinder(EN_HOLE_D / 2, WALL + 2)
+    base -= Pos(EN_BTN["x"], -(IN_K0 - WALL / 2), EN_BTN["z"] + EN_HOLE_RAISE) * Rot(90, 0, 0) * Cylinder(EN_HOLE_D / 2, WALL + 2)
     return base
 
 
