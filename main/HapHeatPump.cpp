@@ -6,6 +6,7 @@
 #include <esp_log.h>
 #include <hap_apple_chars.h>
 #include <hap_apple_servs.h>
+#include <nvs.h>
 
 static const char *TAG = "HapHeatPump";
 
@@ -47,7 +48,7 @@ void HapHeatPump::setChar(hap_serv_t *serv, const char *uuid, hap_val_t v)
         hap_char_update_val(hc, &v);
 }
 
-void HapHeatPump::addServices(hap_acc_t *acc)
+void HapHeatPump::addServices(hap_acc_t *acc, bool has_humidity)
 {
     const AcProtocol &proto = m_hp.protocol();
     AcState           s     = m_hp.state();
@@ -98,9 +99,12 @@ void HapHeatPump::addServices(hap_acc_t *acc)
     hap_acc_add_serv(acc, m_fan);
     hap_serv_link_serv(m_hc, m_fan);
 
-    m_hum = hap_serv_humidity_sensor_create(50.0f);
-    hap_serv_add_char(m_hum, hap_char_name_create((char *)"Humidity"));
-    hap_acc_add_serv(acc, m_hum);
+    if (has_humidity)
+    {
+        m_hum = hap_serv_humidity_sensor_create(50.0f);
+        hap_serv_add_char(m_hum, hap_char_name_create((char *)"Humidity"));
+        hap_acc_add_serv(acc, m_hum);
+    }
 
     // Keep HomeKit in step with changes from the web page and the original remote
     m_hp.addListener(
@@ -109,6 +113,43 @@ void HapHeatPump::addServices(hap_acc_t *acc)
             (void)src;
             push(st);
         });
+}
+
+void HapHeatPump::addServiceAfter(hap_acc_t *acc, hap_serv_t *serv)
+{
+    static constexpr int HUM_IIDS = 3; // humidity service, its reading and its name
+
+    hap_acc_add_serv(acc, serv);
+    if (m_hum)
+        return;
+    hap_serv_set_iid(serv, hap_serv_get_iid(serv) + HUM_IIDS);
+    for (hap_char_t *hc = hap_serv_get_first_char(serv); hc; hc = hap_char_get_next(hc))
+        hap_char_set_iid(hc, hap_char_get_iid(hc) + HUM_IIDS);
+}
+
+void HapHeatPump::addTempSensorIfNoHumidity(hap_acc_t *acc)
+{
+    if (m_hum)
+        return;
+    m_temp = hap_serv_temperature_sensor_create(m_room_temp);
+    hap_serv_add_char(m_temp, hap_char_name_create((char *)"Temperature"));
+    addServiceAfter(acc, m_temp);
+}
+
+void HapHeatPump::announceServiceChange()
+{
+    nvs_handle_t h;
+    if (nvs_open("hpump", NVS_READWRITE, &h) != ESP_OK)
+        return;
+    uint8_t had = 1, has = m_hum ? 1 : 0; // firmware before this was stored always had the service
+    nvs_get_u8(h, "hap_hum", &had);
+    if (had != has && hap_update_config_number() == HAP_SUCCESS)
+    {
+        ESP_LOGI(TAG, "Humidity service %s: telling HomeKit", has ? "added" : "removed");
+        nvs_set_u8(h, "hap_hum", has);
+        nvs_commit(h);
+    }
+    nvs_close(h);
 }
 
 uint8_t HapHeatPump::currentState(const AcState &s) const
@@ -190,6 +231,8 @@ void HapHeatPump::setRoom(bool has_temp, float temp_c, bool has_hum, float rh_pc
         m_room_temp = temp_c;
         v.f         = temp_c;
         setChar(m_hc, HAP_CHAR_UUID_CURRENT_TEMPERATURE, v);
+        if (m_temp)
+            setChar(m_temp, HAP_CHAR_UUID_CURRENT_TEMPERATURE, v);
     }
 
     // Only notify controllers when the value actually changes

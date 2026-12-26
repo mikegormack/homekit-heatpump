@@ -14,7 +14,7 @@
 		"IDF_TOOLS_PATH": "D:/working/esp32/tools",
 		"IDF_PYTHON_ENV_PATH": "D:/working/esp32/tools/python_env/idf5.4_py3.11_env"
 	},
-	"idf.portWin": "COM34",
+	"idf.portWin": "COM36",
 	"files.associations": {
 		"ssd1306i2c.h": "c",
 		"esp_event.h": "c",

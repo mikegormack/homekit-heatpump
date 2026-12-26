@@ -13,6 +13,7 @@
 #include <esp_wifi.h>
 #include <qrcodegen.h>
 
+#include "DeviceName.h"
 #include "Timezones.h"
 
 static const char *TAG = "ControlServer";
@@ -37,14 +38,16 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
   * { box-sizing:border-box; }
   body { font-family:system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--fg);
          max-width:720px; margin:0 auto; padding:16px; }
-  h1 { font-size:1.3em; margin:4px 0 16px; display:flex; justify-content:space-between; align-items:center; }
+  h1 { font-size:1.3em; margin:4px 0 16px; display:flex; justify-content:space-between; align-items:center;
+       flex-wrap:wrap; gap:4px 14px; }
   h1 a { font-size:0.6em; font-weight:normal; color:var(--accent); text-decoration:none; }
   h2 { font-size:1em; margin:0 0 12px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
   .row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin:10px 0; }
   .muted { color:var(--muted); font-size:0.9em; }
-  button, select { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line);
+  button, select, input { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line);
                    background:var(--bg); color:var(--fg); cursor:pointer; }
+  input { cursor:text; flex:1; min-width:0; max-width:320px; }
   button:hover { border-color:var(--accent); }
   button.sel { background:var(--accent); border-color:var(--accent); color:#fff; }
   button.danger { color:var(--danger); }
@@ -68,15 +71,19 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
   .legend i { display:inline-block; width:12px; height:3px; vertical-align:middle; margin-right:4px; }
   code { font-size:0.85em; word-break:break-all; }
   #msg { min-height:1.2em; }
+  #offline { display:none; position:sticky; top:8px; z-index:1; border-color:var(--danger); color:var(--danger); padding:10px 16px; }
   .pair { display:flex; gap:20px; align-items:center; flex-wrap:wrap; }
   .qr { background:#fff; padding:10px; border-radius:8px; line-height:0; }
   .qr svg { width:180px; height:180px; display:block; }
   .hkcode { font:600 1.9em ui-monospace,Menlo,Consolas,monospace; letter-spacing:.06em; }
-  h1 .links a { margin-left:14px; }
+  h1 .links { display:flex; gap:14px; white-space:nowrap; }
+  #name { overflow-wrap:anywhere; }
 </style>
 </head>
 <body>
-<h1>IR Heat Pump <span class="links"><a href="/logs">Device log</a><a href="/update">Firmware update &rarr;</a></span></h1>
+<h1><span id="name">IR Heat Pump</span> <span class="links"><a href="/logs">Device log</a><a href="/update">Firmware update &rarr;</a></span></h1>
+
+<div class="card" id="offline"></div>
 
 <div class="card" id="hk-card" style="display:none">
   <h2>Add to HomeKit</h2>
@@ -101,7 +108,7 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
     <span class="badge" id="brand">--</span>
     <div class="room">
       <div class="t"><span id="rt">--</span>&deg;</div>
-      <div class="muted"><span id="rh">--</span>% RH <span id="mock" class="badge" style="display:none">simulated</span></div>
+      <div class="muted"><span id="rhw"><span id="rh">--</span>% RH</span> <span id="mock" class="badge" style="display:none">simulated</span></div>
     </div>
   </div>
   <div class="row big">
@@ -143,6 +150,8 @@ static const char *CONTROL_HTML = R"html(<!DOCTYPE html>
 
 <div class="card">
   <h2>Settings</h2>
+  <div class="row"><label class="muted" style="min-width:90px" for="cfg-name">Device name</label>
+    <input id="cfg-name" maxlength="40" placeholder="IR Heat Pump" autocomplete="off"></div>
   <div class="row"><span class="muted" style="min-width:90px">Connection</span><select id="cfg-link" onchange="linkChanged()">
     <option value="ir">Infrared</option><option value="s21">Daikin S21 (wired)</option></select></div>
   <div class="row"><span class="muted" style="min-width:90px">IR brand</span><select id="cfg-brand"></select></div>
@@ -211,9 +220,29 @@ const pad = n => String(n).padStart(2,'0');
 function fmtDate(ts) { const d = new Date(ts*1000);
   return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+' '+pad(d.getHours())+':'+pad(d.getMinutes()); }
 function flash(t) { $('msg').textContent = t; setTimeout(() => { if ($('msg').textContent === t) $('msg').textContent = ''; }, 3000); }
-function post(url, body) {
-  return fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : ''});
+
+// Requests go one at a time, so a page needs a single connection to the device, and each has a time limit, so one lost
+// request can't stop the page updating.
+let queue = Promise.resolve();
+function request(url, opt) {
+  const run = async () => {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 5000);
+    try {
+      const r = await fetch(url, Object.assign({cache:'no-store', signal:ac.signal}, opt));
+      const text = await r.text();
+      if (!r.ok) throw new Error(text || 'error ' + r.status);
+      return text;
+    } catch (e) {
+      throw e.name === 'AbortError' || e instanceof TypeError ? new Error('no answer from the device') : e;
+    } finally { clearTimeout(t); }
+  };
+  const p = queue.then(run);
+  queue = p.catch(() => {});
+  return p;
 }
+const getJson = url => request(url).then(JSON.parse);
+const post = (url, body) =>
+  request(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: body ? JSON.stringify(body) : ''});
 
 function buildButtons() {
   $('modes').innerHTML = MODES.map(m => '<button id="m-'+m+'" onclick="send({mode:\''+m+'\'})">'+MODE_LABEL[m]+'</button>').join('');
@@ -251,6 +280,7 @@ function render() {
   }
   $('rt').textContent = S.room_temp !== undefined ? S.room_temp.toFixed(1) : '--';
   $('rh').textContent = S.humidity !== undefined ? Math.round(S.humidity) : '--';
+  $('rhw').style.display = S.humidity !== undefined ? '' : 'none';
   $('mock').style.display = S.sensor_mock ? '' : 'none';
   $('d-ver').textContent = S.version;
   $('d-net').textContent = (S.ip || 'not connected') + (S.rssi ? '  (' + S.rssi + ' dBm)' : '');
@@ -264,11 +294,11 @@ function render() {
 }
 
 function refresh() {
-  return fetch('/api/status').then(r => r.json()).then(d => { S = d; render(); }).catch(() => {});
+  return getJson('/api/status').then(d => { S = d; render(); });
 }
 
 function send(body) {
-  return post('/api/control', body).then(r => r.text()).then(t => { flash(t); refresh(); });
+  return post('/api/control', body).then(flash, e => flash('Not sent: ' + e.message)).then(() => kick(refresh));
 }
 
 function bump(dir) {
@@ -286,7 +316,7 @@ function stateText(v) {
 }
 
 function refreshLog() {
-  return fetch('/api/log').then(r => r.json()).then(list => {
+  return getJson('/api/log').then(list => {
     const tb = $('log');
     if (!list.length) { tb.innerHTML = '<tr><td colspan="2">No events yet</td></tr>'; return; }
     tb.innerHTML = list.slice(0, 60).map(e => {
@@ -298,18 +328,19 @@ function refreshLog() {
       else if (e.type === 12 && e.val) d += ' to v' + Math.floor(e.val/10000) + '.' + Math.floor(e.val%10000/100) + '.' + (e.val%100);
       return '<tr><td>' + (e.ts > 1577836800 ? fmtDate(e.ts) : '--') + '</td><td>' + d + '</td></tr>';
     }).join('');
-  }).catch(() => {});
+  });
 }
 
-function clearLog() { if (confirm('Clear the event log?')) post('/api/log/clear').then(refreshLog); }
+const failed = e => flash('Failed: ' + e.message);
+function clearLog() { if (confirm('Clear the event log?')) post('/api/log/clear').then(() => kick(refreshLog), failed); }
 
 function setRange(h) { range = h; [24,72,0].forEach(r => $('r-'+r).className = r === h ? 'sel' : ''); drawChart(); }
 
 function loadTrend() {
-  return fetch('/api/trend').then(r => r.json()).then(d => { trendData = d; drawChart(); }).catch(() => {});
+  return getJson('/api/trend').then(d => { trendData = d; drawChart(); });
 }
 
-function clearTrend() { if (confirm('Clear the trend history?')) post('/api/trend/clear').then(loadTrend); }
+function clearTrend() { if (confirm('Clear the trend history?')) post('/api/trend/clear').then(() => kick(loadTrend), failed); }
 
 function drawChart() {
   const cv = $('chart'), css = getComputedStyle(document.documentElement);
@@ -377,36 +408,39 @@ function drawChart() {
 }
 
 function loadConfig() {
-  return fetch('/api/config').then(r => r.json()).then(d => {
+  return getJson('/api/config').then(d => {
+    $('cfg-name').value = d.name;
+    $('name').textContent = document.title = d.name || 'IR Heat Pump';
     $('cfg-brand').innerHTML = d.brands.map(b => '<option value="'+b+'">'+b[0].toUpperCase()+b.slice(1)+'</option>').join('');
     $('cfg-brand').value = d.brand;
     $('cfg-link').value = d.link;
     linkChanged();
     $('cfg-tz').innerHTML = d.tzs.map((n, i) => '<option value="'+i+'">'+n+'</option>').join('');
     $('cfg-tz').value = d.tz;
-  }).catch(() => {});
+  });
 }
 
 function linkChanged() { $('cfg-brand').disabled = $('cfg-link').value === 's21'; }
 
 function saveConfig() {
-  post('/api/config', {link: $('cfg-link').value, brand: $('cfg-brand').value, tz: parseInt($('cfg-tz').value)})
-    .then(r => r.ok ? r.json() : r.text().then(t => { throw new Error(t || r.status); }))
+  post('/api/config', {name: $('cfg-name').value, link: $('cfg-link').value, brand: $('cfg-brand').value, tz: parseInt($('cfg-tz').value)})
+    .then(JSON.parse)
     .then(d => {
       $('cfg-msg').textContent = d.reboot ? 'Saved. Reboot the device to apply it.' : 'Saved';
-      refresh();
+      kick(refresh);
+      kick(loadConfig);
     })
-    .catch(e => { $('cfg-msg').textContent = 'Not saved: ' + e.message; loadConfig(); });
+    .catch(e => { $('cfg-msg').textContent = 'Not saved: ' + e.message; kick(loadConfig); });
 }
 
 function act(name, question) {
   if (question && !confirm(question)) return;
-  post('/api/action/' + name).then(r => r.text()).then(t => { flash(t); loadPairing(); });
+  post('/api/action/' + name).then(t => { flash(t); kick(loadPairing); }, failed);
 }
 
 let pairShown = '';
 function loadPairing() {
-  return fetch('/api/pairing').then(r => r.json()).then(p => {
+  return getJson('/api/pairing').then(p => {
     $('hk-card').style.display = p.paired || !p.code ? 'none' : '';
     if (p.paired || !p.code) return;
     $('hk-code').textContent = p.code;
@@ -418,17 +452,49 @@ function loadPairing() {
     p.qr.forEach((row, y) => { for (let x = 0; x < n; x++) if (row[x] === '1') d += 'M' + (x+q) + ' ' + (y+q) + 'h1v1h-1z'; });
     $('hk-qr').innerHTML = '<svg viewBox="0 0 ' + (n+2*q) + ' ' + (n+2*q) + '" shape-rendering="crispEdges">' +
       '<path fill="#000" d="' + d + '"/></svg>';
-  }).catch(() => {});
+  });
+}
+
+// What to fetch and how often (seconds), most important first. A failed one is tried again after 2 s; while the status
+// itself fails, nothing else is asked for.
+const JOBS = [
+  {f:refresh, every:3},
+  {f:loadConfig, every:Infinity},
+  {f:loadPairing, every:5, when:() => !S.paired || $('hk-card').style.display === ''},
+  {f:refreshLog, every:15},
+  {f:loadTrend, every:300},
+];
+JOBS.forEach(j => j.due = 0);
+function kick(f) { JOBS.find(j => j.f === f).due = 0; }
+
+let fails = 0, lastOk = 0;
+function showOnline(ok) {
+  if (ok) { fails = 0; lastOk = Date.now(); } else fails++;
+  $('offline').style.display = fails > 1 ? 'block' : 'none';
+  $('offline').textContent = 'No answer from the device' + (lastOk ? ' since ' + new Date(lastOk).toLocaleTimeString() : '') +
+    '. Trying again...';
+}
+
+async function poll() {
+  for (;;) {
+    const j = document.hidden ? null : JOBS.find(j => Date.now() >= j.due && (!j.when || j.when()));
+    if (!j) { await new Promise(r => setTimeout(r, 200)); continue; }
+    j.due = Date.now() + j.every * 1000;
+    let ok = true;
+    try { await j.f(); } catch (e) { ok = false; console.warn(e); }
+    const status = j.f === refresh;
+    if (status) showOnline(ok);
+    if (!ok) {
+      j.due = Date.now() + 2000;
+      if (status) await new Promise(r => setTimeout(r, 2000));
+    }
+  }
 }
 
 buildButtons();
 setRange(24);
-refresh().then(loadPairing).then(loadConfig).then(refreshLog).then(loadTrend).then(() => {
-  setInterval(refresh, 3000);
-  setInterval(() => { if (!S.paired || $('hk-card').style.display === '') loadPairing(); }, 5000);
-  setInterval(refreshLog, 15000);
-  setInterval(loadTrend, 300000);
-});
+poll();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) kick(refresh); });
 window.addEventListener('resize', drawChart);
 </script>
 </body>
@@ -533,8 +599,8 @@ void ControlServer::start(httpd_handle_t server)
 esp_err_t ControlServer::page_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_sendstr(req, CONTROL_HTML);
-    return ESP_OK;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store"); // a new firmware may bring a new page
+    return httpd_resp_sendstr(req, CONTROL_HTML);
 }
 
 esp_err_t ControlServer::status_handler(httpd_req_t *req)
@@ -600,8 +666,8 @@ esp_err_t ControlServer::status_handler(httpd_req_t *req)
                   (unsigned long)rx.ts, rx.decoded ? "true" : "false", (unsigned)rx.pulses, rx.hex.c_str());
 
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1);
-    return ESP_OK;
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, buf, n < (int)sizeof(buf) ? n : (int)sizeof(buf) - 1);
 }
 
 esp_err_t ControlServer::control_handler(httpd_req_t *req)
@@ -668,6 +734,7 @@ esp_err_t ControlServer::config_get_handler(httpd_req_t *req)
 {
     ControlServer *s    = server_from_req(req);
     cJSON         *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "name", devname::saved().c_str());
     cJSON_AddStringToObject(root, "link",
                             s->heatpump && s->heatpump->savedLink() == HeatPump::Link::S21 ? "s21" : "ir");
     cJSON_AddStringToObject(root, "brand", s->heatpump ? brand_key(s->heatpump->brand()) : "toshiba");
@@ -700,12 +767,24 @@ esp_err_t ControlServer::config_set_handler(httpd_req_t *req)
     // Check every field before applying any: a bad value is rejected, never mapped to a default. A wrong
     // connection setting cuts the controller off from the unit after the next reboot.
     const char    *err   = nullptr;
+    cJSON         *jname = cJSON_GetObjectItem(root, "name");
     cJSON         *jlink = cJSON_GetObjectItem(root, "link");
     cJSON         *jbr   = cJSON_GetObjectItem(root, "brand");
     cJSON         *jtz   = cJSON_GetObjectItem(root, "tz");
     HeatPump::Link link  = HeatPump::Link::Ir;
     AcBrand        brand = AcBrand::Toshiba;
-    if (jlink)
+    std::string    name;
+    if (jname)
+    {
+        if (cJSON_IsString(jname))
+        {
+            name = jname->valuestring;
+            err  = devname::check(name);
+        }
+        else
+            err = "name must be text";
+    }
+    if (jlink && !err)
     {
         if (cJSON_IsString(jlink) && !strcmp(jlink->valuestring, "ir"))
             link = HeatPump::Link::Ir;
@@ -727,6 +806,8 @@ esp_err_t ControlServer::config_set_handler(httpd_req_t *req)
         err = "tz out of range";
     if ((jlink || jbr) && !s->heatpump && !err)
         err = "heat pump not available";
+    if (jname && !err && !devname::save(name))
+        err = "the name could not be stored";
     if (err)
     {
         cJSON_Delete(root);
@@ -742,6 +823,8 @@ esp_err_t ControlServer::config_set_handler(httpd_req_t *req)
     // A saved connection that differs from the running one needs a reboot, whether or not it changed just now
     if (s->heatpump && s->heatpump->savedLink() != s->heatpump->link())
         reboot = true;
+    if (devname::saved() != devname::running())
+        reboot = true; // HomeKit and the router get the name at boot
     if (jtz)
         timezone_apply(jtz->valueint);
     cJSON_Delete(root);
@@ -763,9 +846,11 @@ esp_err_t ControlServer::trend_handler(httpd_req_t *req)
     bool ok = s->trend->streamJson([req](const char *d, int n)
                                    { return httpd_resp_send_chunk(req, d, n) == ESP_OK; });
     if (!ok)
+    {
         ESP_LOGW(TAG, "Trend send incomplete");
-    httpd_resp_send_chunk(req, nullptr, 0);
-    return ESP_OK;
+        return ESP_FAIL; // closes the connection
+    }
+    return httpd_resp_send_chunk(req, nullptr, 0);
 }
 
 esp_err_t ControlServer::trend_clear_handler(httpd_req_t *req)
@@ -788,10 +873,10 @@ esp_err_t ControlServer::log_handler(httpd_req_t *req)
         httpd_resp_sendstr(req, "[]");
         return ESP_OK;
     }
-    int n = s->log->toJson(buf, buf_size);
-    httpd_resp_send(req, buf, n);
+    int       n   = s->log->toJson(buf, buf_size);
+    esp_err_t ret = httpd_resp_send(req, buf, n);
     free(buf);
-    return ESP_OK;
+    return ret;
 }
 
 esp_err_t ControlServer::log_clear_handler(httpd_req_t *req)

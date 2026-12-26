@@ -54,6 +54,8 @@
 #include <esp_sntp.h>
 #include <app_wifi_handler.h>
 
+#include "DeviceName.h"
+
 static const char*        TAG = "app_wifi_handler";
 
 static const int          WIFI_CONNECTED_EVENT = BIT0;
@@ -320,12 +322,15 @@ bool app_wifi_handler_init(void)
 
 	s_wifi_netif = esp_netif_create_default_wifi_sta();
 
-	// Name shown by the router (DHCP hostname) instead of lwIP's default "espressif": ir-heatpump-<last 3 MAC bytes>
+	// Name shown by the router (DHCP hostname) instead of lwIP's default "espressif": the device name if one is set,
+	// else ir-heatpump-<last 3 MAC bytes>
 	uint8_t mac[6] = {};
 	if (esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK)
 	{
-		char hostname[32];
-		snprintf(hostname, sizeof(hostname), "ir-heatpump-%02x%02x%02x", mac[3], mac[4], mac[5]);
+		char hostname[33];
+		snprintf(hostname, sizeof(hostname), "%s", devname::toHostname(devname::running()).c_str());
+		if (!hostname[0])
+			snprintf(hostname, sizeof(hostname), "ir-heatpump-%02x%02x%02x", mac[3], mac[4], mac[5]);
 		err = esp_netif_set_hostname(s_wifi_netif, hostname);
 		if (err != ESP_OK)
 			ESP_LOGW(TAG, "Failed to set hostname: %s", esp_err_to_name(err));

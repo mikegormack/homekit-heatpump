@@ -6,6 +6,7 @@
 #include <esp_ota_ops.h>
 #include <esp_timer.h>
 #include <esp_app_format.h>
+#include <lwip/sockets.h>
 
 static const char *TAG = "OtaServer";
 
@@ -111,6 +112,10 @@ esp_err_t OtaServer::index_handler(httpd_req_t *req)
 esp_err_t OtaServer::update_handler(httpd_req_t *req)
 {
     ESP_LOGI(TAG, "OTA upload started, content_len=%d", req->content_len);
+
+    // The upload may pause while flash is erased or WiFi is poor: wait longer than the server does for other requests
+    struct timeval tv = {.tv_sec = 30, .tv_usec = 0};
+    setsockopt(httpd_req_to_sockfd(req), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
     const esp_partition_t *update_partition = esp_ota_get_next_update_partition(nullptr);
     if (!update_partition)

@@ -33,6 +33,7 @@
 #include <app_hap_setup_payload.h>
 #include <app_wifi_handler.h>
 
+#include <Bme280Sensor.h>
 #include <ClimateSensor.h>
 #include <IrTransceiver.h>
 #include <S21Port.h>
@@ -40,6 +41,7 @@
 
 #include "ClimateTrend.h"
 #include "ControlServer.h"
+#include "DeviceName.h"
 #include "EventLog.h"
 #include "HapHeatPump.h"
 #include "HeatPump.h"
@@ -269,6 +271,8 @@ static void main_thread_entry(void *p)
         s_event_log.add(0xFF, is_crash ? LogEvt::CRASH : LogEvt::BOOT, (uint16_t)reason);
     }
 
+    devname::load();
+
     // Apply the saved timezone before WiFi/NTP starts
     {
         int tz = timezone_load();
@@ -324,8 +328,11 @@ static void main_thread_entry(void *p)
             }
         });
 
-    /* Room sensor: the unit's own sensor over S21, otherwise simulated until the real one is fitted */
-    if (use_s21)
+    /* Room sensor: the BME280 or BMP280 if one is fitted, else the unit's own sensor over S21, else simulated */
+    auto bme280 = std::make_unique<Bme280Sensor>(bus_handle);
+    if (bme280->init())
+        s_sensor = std::move(bme280);
+    else if (use_s21)
         s_sensor = std::make_unique<UnitClimateSensor>(s_heatpump);
     else
         s_sensor = std::make_unique<MockClimateSensor>(
@@ -335,12 +342,13 @@ static void main_thread_entry(void *p)
                 bool    run = st.power && (st.mode == AcMode::Heat || st.mode == AcMode::Cool || st.mode == AcMode::Auto);
                 return {run, (float)st.temp};
             });
-    s_sensor->init();
+    ESP_LOGI(TAG, "Room sensor: %s%s", s_sensor->name(), s_sensor->isMock() ? " (no BME280 or BMP280 found, simulated)" : "");
 
     /* HomeKit accessory */
     hap_cfg_t hap_cfg;
     hap_get_config(&hap_cfg);
-    hap_cfg.unique_param = UNIQUE_NAME;
+    // A name the user chose is used as it is; the default gets the end of the MAC added to tell units apart
+    hap_cfg.unique_param = devname::running().empty() ? UNIQUE_NAME : UNIQUE_SSID;
     hap_set_config(&hap_cfg);
     hap_init(HAP_TRANSPORT_WIFI);
 
@@ -349,8 +357,9 @@ static void main_thread_entry(void *p)
     static char serial[13];
     snprintf(serial, sizeof(serial), "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-    hap_acc_cfg_t cfg = {
-        .name             = (char *)"IR Heat Pump",
+    std::string   name = devname::display();
+    hap_acc_cfg_t cfg  = {
+        .name             = (char *)name.c_str(), // copied by hap_acc_create
         .model            = (char *)"IRHP1",
         .manufacturer     = (char *)"Gormack",
         .serial_num       = serial,
@@ -366,7 +375,7 @@ static void main_thread_entry(void *p)
     hap_acc_add_product_data(accessory, product_data, sizeof(product_data));
     hap_acc_add_wifi_transport_service(accessory, 0);
 
-    s_hap.addServices(accessory);
+    s_hap.addServices(accessory, s_sensor->hasHumidity());
 
     // Every listener is in place now, so the heat pump task can start
     if (use_s21)
@@ -377,7 +386,8 @@ static void main_thread_entry(void *p)
     hap_fw_upgrade_config_t ota_config = {
         .server_cert_pem = server_cert,
     };
-    hap_acc_add_serv(accessory, hap_serv_fw_upgrade_create(&ota_config));
+    s_hap.addServiceAfter(accessory, hap_serv_fw_upgrade_create(&ota_config));
+    s_hap.addTempSensorIfNoHumidity(accessory);
     hap_add_accessory(accessory);
 
     ESP_LOGI(TAG, "Accessory is paired with %d controllers", hap_get_paired_controller_count());
@@ -527,7 +537,8 @@ static void main_thread_entry(void *p)
         });
 
     /* After all the initializations are done, start the HAP core */
-    hap_start();
+    if (hap_start() == HAP_SUCCESS)
+        s_hap.announceServiceChange();
     vTaskDelete(NULL);
 }
 

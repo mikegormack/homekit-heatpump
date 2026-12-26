@@ -35,11 +35,12 @@ If `idf.py` isn't found after `export.ps1` (it picks up a Python with no IDF env
 `$env:IDF_PYTHON_ENV_PATH='d:\working\esp32\tools\python_env\idf5.4_py3.11_env'` and put its `Scripts` folder first
 on `PATH` before running `export.ps1`.
 
-IR protocol and S21 codec host tests (no ESP-IDF needed):
+IR protocol, S21 codec and BME280 maths host tests (no ESP-IDF needed):
 
 ```bash
 cd components/ir/test && g++ -std=c++17 -I.. ../AcProtocol.cpp ../ToshibaProtocol.cpp ../DaikinProtocol.cpp test_protocols.cpp -o test && ./test
 cd components/s21/test && g++ -std=c++17 -I.. -I../../ir ../S21Codec.cpp test_s21.cpp -o test && ./test
+cd components/sensor/test && g++ -std=c++17 -I.. test_bme280.cpp -o test && ./test
 ```
 
 ## Hardware
@@ -98,8 +99,8 @@ flicker = release for factory reset. HomeKit identify blinks it fast for 3 s.
 ## Architecture
 
 ### `main/`
-- `app_main.cpp` — wires everything: NVS, I2C bus + optional OLED, `HeatPump`, IR or S21 (by the saved connection), room sensor (the
-  unit's own over S21, else mock), HAP accessory (CID air conditioner), then starts the heat pump task once every
+- `app_main.cpp` — wires everything: NVS, I2C bus + optional OLED, `HeatPump`, IR or S21 (by the saved connection), room sensor (BME280
+  or BMP280 if fitted, else the unit's own over S21, else mock), HAP accessory (CID air conditioner), then starts the heat pump task once every
   listener is added, WiFi, web servers, button, 10 s room poll timer, trend logging, then `hap_start()`.
 - `HeatPump` — owns `AcState`, the IR brand and the connection (`Link::Ir` / `Link::S21`, NVS `link`, applies after a
   reboot). `update()` applies a change, notifies listeners and queues a send; a task waits 400 ms for changes to
@@ -111,7 +112,9 @@ flicker = release for factory reset. HomeKit identify blinks it fast for 3 s.
 - `HapHeatPump` — HomeKit Heater Cooler (active, target Auto/Heat/Cool, heating/cooling thresholds, rotation speed in
   steps of 20 = fan auto/1..5, swing) plus a humidity sensor. The Home app shows no fan or swing controls on a Heater
   Cooler, so a linked Fan v2 service repeats them (Active = power, Target fan state = auto/manual, speed 20..100 =
-  1..5, swing). In Auto the set point is the midpoint of the thresholds.
+  1..5, swing). A sensor without humidity (BMP280) leaves the humidity service out and adds a temperature sensor service
+  last instead (with only the heat pump and its linked fan, the Home app hides the fan: confirmed on 2.2.0, fixed in 2.2.1), with the later IIDs unchanged
+  (`addServiceAfter`) and c# raised when that changes between boots. In Auto the set point is the midpoint of the thresholds.
   Dry/Fan modes are web-only. Threshold limits come from the protocol at boot, so a brand change needs a reboot.
   Bump `project(... VERSION ...)` in the top CMakeLists.txt whenever the HomeKit services or characteristics change:
   the SDK only raises the config number (c#) when the firmware version changes, and iOS keeps its cached copy until
@@ -121,11 +124,17 @@ flicker = release for factory reset. HomeKit identify blinks it fast for 3 s.
   override it; 20 ms task.
 - `ResetButton` — polled GPIO with short press / 5 s / 10 s hold handling.
 - `WebBase` (port 8080, `/` redirects to `/control`, `/logs` live device log), `ControlServer` (control page + JSON
-  API incl. `/api/pairing`, see its header), `OtaServer` (`/update` firmware upload).
+  API incl. `/api/pairing`, see its header), `OtaServer` (`/update` firmware upload). One task serves every web client,
+  so its wait times are short (3 s; the upload sets 30 s on its own connection). It allows 10 connections: raise
+  `CONFIG_LWIP_MAX_SOCKETS` along with it (web + 3, HomeKit 8 + 3, spare). The control page sends one request at a time
+  through `request()` (5 s limit), with the polling list in `JOBS`; don't call `fetch` directly.
 - `WebLog` — from the thermostat: copies ESP_LOGx and printf output into a 16 KB RAM ring (kept across a crash or
   software restart) for `/logs`; wraps `esp_panic_handler` (`-Wl,--wrap`, main/CMakeLists.txt) to keep the crash
   reason, task and backtrace for the next boot. `weblog::init()` runs first in `app_main`.
 - `HomeKitSetup` — per-device random setup code and setup ID in NVS `hksetup`.
+- `DeviceName` — the user's name for the device, set on the web page (NVS `storage`/`dev_name`, 40 bytes of UTF-8, empty =
+  "IR Heat Pump"). Web page title at once; HomeKit accessory name and DHCP hostname at the next boot. A chosen name is
+  used without the SDK's MAC suffix (`UNIQUE_NAME` only for the default). Names set in the Home app never reach the device.
 - `ClimateTrend` — room temp/humidity + power/mode/set point every 30 min, 576 entries (~12 days), NVS `ctrend`,
   streamed to the web page in chunks.
 - `EventLog` — 256 entries in NVS `hplog`; `ch` holds the change source (system/HomeKit/web/remote/unit). S21
@@ -139,7 +148,7 @@ flicker = release for factory reset. HomeKit identify blinks it fast for 3 s.
 |-----------|---------|
 | `ir/` | `AcState`, `AcProtocol` interface, `ToshibaProtocol` (72-bit, MSB first, sent twice; swing is a separate 7-byte message), `DaikinProtocol` (ARC 280-bit, LSB first, 3 sections), `IrTransceiver` (RMT TX with carrier, RMT RX split at 12 ms gaps, own transmissions muted). Protocol code is plain C++ and host-tested in `ir/test/`. |
 | `s21/` | Daikin S21 serial protocol. `S21Codec` (framing, checksum with control-byte substitution, D1/G1, D5/G5, reversed-decimal sensor values, protocol version) is plain C++ and host-tested in `s21/test/`. `S21Port` drives a UART at 2400 8E2 with RX/TX inversion: send, wait for ACK/NAK (500 ms), read the reply frame and ACK it. Written from the Faikout S21 wiki notes (GPL project: facts only, no code). |
-| `sensor/` | `ClimateSensor` interface; `MockClimateSensor` simulates a daily swing that drifts toward the set point while running. Replace with a real driver when the sensor is fitted. |
+| `sensor/` | `ClimateSensor` interface. `Bme280Sensor` looks for a BME280 or BMP280 (temperature only, humidity NAN) at 0x76 then 0x77 at boot only, measures once a second by itself, and sets the chip up again if it lost power. `Bme280Calc.h` is the datasheet maths, host-tested in `sensor/test/`. `MockClimateSensor` simulates a daily swing that drifts toward the set point while running. |
 | `oled/` | `SSD1306I2C` 128×64 OLED driver + fonts. |
 | `qrcodegen/` | QR code generation for the WiFi and HomeKit setup screens. |
 | `iocfg/` | Pin definitions. |
@@ -162,8 +171,9 @@ Clang-format with LLVM style, 4-space indentation, 120-character line limit. See
 
 ## Known Incomplete Areas
 
-- Room temperature/humidity come from `MockClimateSensor` in IR mode until the real sensor (BME280) driver is added;
-  in S21 mode they come from the unit (units without a humidity sensor may report a fixed 50%)
+- With no BME280 or BMP280 found at boot, IR mode still uses `MockClimateSensor` (so
+  HomeKit gets simulated readings, marked "simulated" on the web page) and S21 mode uses the unit's readings (units
+  without a humidity sensor may report a fixed 50%)
 - S21 driver not yet tested on a real unit. Set points are whole degrees (the unit's 0.5 C steps round up on read),
   Quiet fan reads as auto and a D1 write cancels it, and dry/fan modes send the '@' set point placeholder
 - With no OLED, the WiFi provisioning QR is only on the USB console (the HomeKit one is on the web page once on WiFi);

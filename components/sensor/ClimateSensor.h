@@ -3,16 +3,17 @@
 #include <functional>
 #include <stdint.h>
 
-// Room temperature / humidity source. Swap MockClimateSensor for a real driver when the sensor is fitted.
+// Room temperature / humidity source. Bme280Sensor is the real one; MockClimateSensor stands in when none is fitted.
 class ClimateSensor
 {
 public:
     virtual ~ClimateSensor() = default;
 
     virtual bool        init() { return true; }
-    virtual bool        read(float &temp_c, float &rh_pct) = 0;
+    virtual bool        read(float &temp_c, float &rh_pct) = 0; // rh_pct is NAN if there is no humidity reading
     virtual const char *name() const = 0;
     virtual bool        isMock() const { return false; }
+    virtual bool        hasHumidity() const { return true; } // false if it can never read humidity (after init())
 };
 
 // Simulated readings: a daily temperature swing that drifts toward the set point while the

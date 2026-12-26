@@ -13,9 +13,18 @@ void WebBase::start()
 {
     httpd_config_t config   = HTTPD_DEFAULT_CONFIG();
     config.server_port      = 8080; // HomeKit uses port 80
-    config.max_open_sockets = 5;
+    // A browser opens up to 6 connections by itself, and when they run out the server drops one that may be in use.
+    // CONFIG_LWIP_MAX_SOCKETS has to cover this + 3, HomeKit's 8 + 3, and a few for NTP and DNS.
+    config.max_open_sockets = 10;
     config.stack_size       = 8192;
-    config.recv_wait_timeout = 30; // needed for large OTA uploads
+    // One task serves every client, so a client that stalls halfway through a request holds up all the others for
+    // this long. The firmware upload sets a longer time on its own connection.
+    config.recv_wait_timeout = 3;
+    config.send_wait_timeout = 3;
+    config.keep_alive_enable   = true; // notice clients that vanished (phone out of range) and free their connection
+    config.keep_alive_idle     = 10;
+    config.keep_alive_interval = 5;
+    config.keep_alive_count    = 3;
     config.max_uri_handlers = 32;  // base 5 + OTA + control page, with headroom
     config.lru_purge_enable = true;
 
@@ -100,11 +109,13 @@ static const char *LOGS_HTML = R"html(<!DOCTYPE html>
 </div>
 <pre id="log"></pre>
 <script>
-let pos = 0;
+let pos = 0, busy = false;
 const el = document.getElementById('log');
 function poll() {
-  if (document.getElementById('pause').checked) return;
-  fetch('/api/logs?since=' + pos).then(r => {
+  if (busy || document.hidden || document.getElementById('pause').checked) return;
+  busy = true;
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), 8000);
+  fetch('/api/logs?since=' + pos, { signal: ac.signal }).then(r => {
     const next = parseInt(r.headers.get('X-Next') || pos);
     return r.text().then(t => {
       if (next < pos) el.textContent = '';          // device restarted or log cleared
@@ -115,7 +126,7 @@ function poll() {
         if (document.getElementById('follow').checked) el.scrollTop = el.scrollHeight;
       }
     });
-  }).catch(() => {});
+  }).catch(() => {}).then(() => { clearTimeout(t); busy = false; });
 }
 function clearLog() { fetch('/api/logs/clear', { method: 'POST' }).then(() => { el.textContent = ''; pos = 0; }); }
 function copyLog() { navigator.clipboard && navigator.clipboard.writeText(el.textContent); }

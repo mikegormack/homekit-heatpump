@@ -36,6 +36,7 @@ set (srcs
 	StatusDisplay.cpp
 	StatusLed.cpp
 	HomeKitSetup.cpp
+	DeviceName.cpp
 	WebLog.cpp
 	ResetButton.cpp
 	Timezones.cpp

@@ -18,5 +18,5 @@ set(EXTRA_COMPONENT_DIRS
 )
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-project(ir-heatpump VERSION 2.1.0)
+project(ir-heatpump VERSION 2.2.1)
 

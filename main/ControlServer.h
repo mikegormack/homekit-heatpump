@@ -12,9 +12,9 @@
 //
 //   GET  /api/status              state, room conditions, device info, last IR capture, "unit" (S21 readings)
 //   POST /api/control             {"power","mode","temp","fan","swing"} any subset, or {"resend":true}
-//   GET  /api/config              connection, IR brand, timezone and their options
-//   POST /api/config              {"link":"ir"|"s21","brand":"toshiba"|"daikin","tz":idx}; {"reboot":true} back
-//                                 when a change only applies after a reboot
+//   GET  /api/config              device name ("" = default), connection, IR brand, timezone and their options
+//   POST /api/config              {"name":"...","link":"ir"|"s21","brand":"toshiba"|"daikin","tz":idx}, any subset;
+//                                 {"reboot":true} back when a change only applies after a reboot
 //   GET  /api/trend               [{ts,p,m,sp,t?,h?},...] oldest first
 //   POST /api/trend/clear
 //   GET  /api/log                 [{ts,ch,type,val},...] newest first
